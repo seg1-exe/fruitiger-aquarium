@@ -1,0 +1,22 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #6fc6ec;
+  cursor: url(assets/cursor/arrow.svg) 3 2, default;
+}
+
+body.pressing {
+  cursor: url(assets/cursor/hand.svg) 11 3, pointer;
+}
+
+#screen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  image-rendering: pixelated;
+}
