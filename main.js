@@ -1,8 +1,9 @@
 // Réglages principaux
 const CONFIG = {
   baseSpeed: 0.045,       // vitesse 1 du décor, en hauteurs d'écran par seconde
-  fishSpeed: [1.5, 2],    // multiplicateur des poissons par rapport au décor
-  fishCount: 15,
+  fishSpeed: [1.2, 4.5],  // multiplicateur des poissons par rapport au décor (du flâneur au fonceur)
+  fishCount: 30,
+  fishVeil: 0.25,         // voile bleu sur tous les poissons (0 = aucun, 1 = tout bleu)
   frontFishEvery: [7, 14],// secondes entre deux gros poissons flous au premier plan
   colours: 4,             // couleurs par canal du tramage (beanlette ≈ 3, plus = plus doux)
   pixel: 1,               // taille d'un point de trame en pixels CSS
@@ -30,7 +31,7 @@ let fishArt = [];
 let bubbleArt;
 const mouse = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
 // Curseur en pixels de scène, pour la fuite des poissons et les bulles
-const pointer = { x: 0, y: 0, inside: false, trail: 0, bursts: [] };
+const pointer = { x: 0, y: 0, inside: false, visible: false, pressing: false, trail: 0, bursts: [] };
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -53,7 +54,9 @@ function variant(img, width, blur, tint) {
   x.drawImage(img, pad, pad, width, h);
   x.filter = 'none';
   x.globalCompositeOperation = 'source-atop';
-  x.fillStyle = `rgba(120, 200, 240, ${tint})`;
+  // Voile commun, en plus de la teinte propre à la profondeur
+  const veil = 1 - (1 - tint) * (1 - CONFIG.fishVeil);
+  x.fillStyle = `rgba(90, 180, 240, ${veil})`;
   x.fillRect(0, 0, c.width, c.height);
   return { canvas: c, pad, ratio: h / width };
 }
@@ -90,15 +93,16 @@ function resetFish(f, initial) {
   f.v = f.depth < 0.45 ? f.art.far : f.art.near;
   f.w = H * (0.07 + f.depth * 0.13) * f.art.scale;
   f.h = f.w * f.v.ratio;
-  f.mult = rand(...CONFIG.fishSpeed) * (0.9 + f.depth * 0.15);
+  // Tirage au carré : beaucoup de nageurs tranquilles, quelques rapides
+  const [slow, fast] = CONFIG.fishSpeed;
+  f.mult = (slow + (fast - slow) * Math.random() ** 2) * (0.9 + f.depth * 0.15);
   f.x = initial ? rand(-f.w, W) : W + rand(f.w, W * 0.4);
   f.y0 = rand(0.08, 0.78) * H;
   f.amp = rand(0.006, 0.025) * H;
   f.freq = rand(0.25, 0.7);
   f.phase = rand(0, Math.PI * 2);
-  f.wiggle = rand(4, 8);
+  f.wiggle = (2 + f.mult * 2.2) * rand(0.85, 1.15);          // plus rapide = queue plus vive
   f.tail = 0;
-  f.alpha = 0.7 + f.depth * 0.3;
   f.vx = 0;               // vitesse de fuite, s'ajoute à la nage normale
   f.vy = 0;
   f.panic = 0;
@@ -135,17 +139,49 @@ function spawnFrontFish() {
   });
 }
 
-function drawFish(v, x, y, w, h, flip, tilt, alpha) {
+function drawFish(ctx, v, x, y, w, h, flip, tilt) {
   const k = w / (v.canvas.width - v.pad * 2);
   const pw = v.canvas.width * k;
   const ph = v.canvas.height * k;
   ctx.save();
-  ctx.globalAlpha = alpha;
   ctx.translate(x + w / 2, y + h / 2);
   ctx.rotate(tilt);
   ctx.scale(flip, 1);
   ctx.drawImage(v.canvas, -pw / 2, -ph / 2, pw, ph);
   ctx.restore();
+}
+
+// --- Curseur : dessiné par nous, car le curseur natif passe toujours au-dessus de la page ---
+const CURSORS = {
+  arrow: { src: 'assets/cursor/arrow.svg', x: 3, y: 2 },   // x, y : point actif
+  hand: { src: 'assets/cursor/hand.svg', x: 11, y: 3 },
+};
+const CURSOR_SIZE = 32;
+const cursorCanvas = document.createElement('canvas');
+const cctx = cursorCanvas.getContext('2d');
+cursorCanvas.id = 'cursor';
+
+function drawCursor() {
+  cursorCanvas.hidden = !pointer.visible;
+  if (!pointer.visible) return;
+  const c = pointer.pressing ? CURSORS.hand : CURSORS.arrow;
+  const left = pointer.x * CONFIG.pixel - c.x;
+  const top = pointer.y * CONFIG.pixel - c.y;
+  const dpr = devicePixelRatio || 1;
+  const size = Math.ceil(CURSOR_SIZE * dpr);
+  if (cursorCanvas.width !== size) cursorCanvas.width = cursorCanvas.height = size;
+  cursorCanvas.style.transform = `translate(${left}px, ${top}px)`;
+
+  cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cctx.clearRect(0, 0, CURSOR_SIZE, CURSOR_SIZE);
+  cctx.drawImage(c.img, 0, 0, CURSOR_SIZE, CURSOR_SIZE);
+
+  // Les poissons du premier plan effacent la partie du curseur qu'ils recouvrent
+  cctx.translate(-left, -top);
+  cctx.scale(CONFIG.pixel, CONFIG.pixel);
+  cctx.globalCompositeOperation = 'destination-out';
+  for (const f of frontFishes) drawFish(cctx, f.art.blurred, f.sx, f.sy, f.w, f.h, f.art.flip, 0);
+  cctx.globalCompositeOperation = 'source-over';
 }
 
 // --- Particules : poussières lumineuses et bulles, à plusieurs profondeurs ---
@@ -387,7 +423,7 @@ function render(now) {
     const tilt = -Math.cos(t * f.freq + f.phase) * f.amp * f.freq * 0.004
       - Math.max(-0.5, Math.min(0.5, f.vy / H)) * f.face;
     const tail = 1 + Math.sin(f.tail + f.phase) * (0.02 + f.panic * 0.03);
-    drawFish(f.v, sx, y, f.w, f.h, f.art.flip * tail * f.face, tilt, f.alpha);
+    drawFish(ctx, f.v, sx, y, f.w, f.h, f.art.flip * tail * f.face, tilt);
   }
 
   // Bulles
@@ -433,9 +469,11 @@ function render(now) {
       frontFishes.splice(i, 1);
       continue;
     }
-    const y = f.y + Math.sin(t * 0.4 + f.phase) * H * 0.02 - my * 2;
-    drawFish(f.art.blurred, f.x - mx * 2, y, f.w, f.h, f.art.flip, 0, 0.85);
+    f.sx = f.x - mx * 2;
+    f.sy = f.y + Math.sin(t * 0.4 + f.phase) * H * 0.02 - my * 2;
+    drawFish(ctx, f.art.blurred, f.sx, f.sy, f.w, f.h, f.art.flip, 0);
   }
+  drawCursor();
 
   if (gl) {
     bctx.filter = 'blur(4px)';
@@ -463,6 +501,7 @@ function trackPointer(e) {
   pointer.x = x;
   pointer.y = y;
   pointer.inside = true;
+  pointer.visible = e.pointerType !== 'touch';
   mouse.tx = e.clientX / innerWidth;
   mouse.ty = e.clientY / innerHeight;
 }
@@ -471,11 +510,11 @@ addEventListener('pointermove', trackPointer);
 addEventListener('pointerdown', (e) => {
   trackPointer(e);
   pointer.bursts.push(1);
-  document.body.classList.add('pressing');
+  pointer.pressing = true;
 });
-addEventListener('pointerup', () => document.body.classList.remove('pressing'));
-addEventListener('pointercancel', () => document.body.classList.remove('pressing'));
-document.addEventListener('pointerleave', () => { pointer.inside = false; });
+addEventListener('pointerup', () => { pointer.pressing = false; });
+addEventListener('pointercancel', () => { pointer.pressing = false; });
+document.documentElement.addEventListener('pointerleave', () => { pointer.inside = pointer.visible = false; });
 addEventListener('blur', () => { pointer.inside = false; });
 
 let resizeTimer;
@@ -505,10 +544,14 @@ async function start() {
     flip: FISH[i].facing === 'right' ? -1 : 1,
     scale: FISH[i].scale || 1,
     near: variant(img, 300, 0, 0.06),
-    far: variant(img, 200, 1.2, 0.32),
-    blurred: variant(img, 260, 9, 0.18),
+    far: variant(img, 200, 1.2, 0.42),
+    blurred: variant(img, 420, 0, 0.1),
   }));
   bubbleArt = makeBubbleArt();
+
+  for (const c of Object.values(CURSORS)) c.img = await loadImage(c.src);
+  document.body.append(cursorCanvas);
+  document.body.classList.add('drawn-cursor');   // masque le curseur natif
 
   for (let i = 0; i < CONFIG.fishCount; i++) {
     const f = {};

@@ -8,8 +8,18 @@ html, body {
   cursor: url(assets/cursor/arrow.svg) 3 2, default;
 }
 
-body.pressing {
-  cursor: url(assets/cursor/hand.svg) 11 3, pointer;
+/* Une fois chargé, main.js dessine le curseur lui-même */
+body.drawn-cursor {
+  cursor: none;
+}
+
+#cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 32px;
+  height: 32px;
+  pointer-events: none;
 }
 
 #screen {
